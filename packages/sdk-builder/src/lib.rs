@@ -275,7 +275,7 @@ impl FFmpegCompiler {
         }
 
         format!(
-            "builder_revision=3\nplatform={}\ncomponents={}\naudio_codecs={}\nvideo_codecs={}\nmuxer_formats={}\nhwaccel={}\n",
+            "builder_revision=4\nplatform={}\ncomponents={}\naudio_codecs={}\nvideo_codecs={}\nmuxer_formats={}\nhwaccel={}\n",
             self.platform,
             sorted_debug(&self.components),
             sorted_debug(&self.audio_codecs),

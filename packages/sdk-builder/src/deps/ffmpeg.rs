@@ -3,14 +3,18 @@
 use std::collections::HashSet;
 #[cfg(target_os = "windows")]
 use std::env;
-use std::io::Result;
-#[cfg(target_os = "windows")]
-use std::path::Path;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::{Result, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::types::{AudioCodec, Component, MuxerFormat, VideoCodec};
 use crate::utils;
+
+/// FFmpeg n7.1.5 缺失的上游补丁 (名称, diff 内容), 在源码就绪后幂等应用
+const FFMPEG_PATCHES: &[(&str, &str)] = &[(
+    "libavcodec/hcadec: fix header parsing after 'comp' section (upstream 983a3b17e4)",
+    include_str!("patches/hcadec-comp-section.patch"),
+)];
 
 pub struct FFmpegBuilder<'a> {
     /// 源码目录
@@ -77,7 +81,44 @@ impl<'a> FFmpegBuilder<'a> {
             )?;
         }
 
+        self.apply_ffmpeg_patches(&ffmpeg_dir)?;
+
         Ok(ffmpeg_dir)
+    }
+
+    /// 幂等应用 FFMPEG_PATCHES: 反向可应用说明已打过, 正向可应用则打上, 两者都失败则报错
+    fn apply_ffmpeg_patches(&self, ffmpeg_dir: &Path) -> Result<()> {
+        for (name, patch) in FFMPEG_PATCHES {
+            if Self::git_apply(ffmpeg_dir, patch, &["apply", "--reverse", "--check"])? {
+                utils::log_info(&format!("FFmpeg 补丁已存在, 跳过: {name}"), self.verbose);
+                continue;
+            }
+            if Self::git_apply(ffmpeg_dir, patch, &["apply"])? {
+                utils::log_info(&format!("已应用 FFmpeg 补丁: {name}"), self.verbose);
+                continue;
+            }
+            return Err(std::io::Error::other(format!(
+                "FFmpeg 补丁无法应用: {name}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// 通过 stdin 把 patch 内容喂给 git apply, 返回是否成功
+    fn git_apply(ffmpeg_dir: &Path, patch: &str, args: &[&str]) -> Result<bool> {
+        let mut child = Command::new("git")
+            .current_dir(ffmpeg_dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .expect("stdin was piped")
+            .write_all(patch.as_bytes())?;
+        Ok(child.wait_with_output()?.status.success())
     }
 
     #[cfg(target_os = "windows")]
@@ -168,6 +209,9 @@ impl<'a> FFmpegBuilder<'a> {
             }
         }
 
+        // CRI HCA 音频 (仅解码, 无外部依赖)
+        audio_decoders.push("hca".to_string());
+
         (audio_decoders, audio_encoders)
     }
 
@@ -212,6 +256,8 @@ impl<'a> FFmpegBuilder<'a> {
         if self.audio_codecs.contains(&AudioCodec::FLAC) {
             demuxers.push("flac".to_string());
         }
+        // CRI HCA 容器 (仅解码, 无外部依赖)
+        demuxers.push("hca".to_string());
         muxers.sort_unstable();
         muxers.dedup();
         demuxers.sort_unstable();
