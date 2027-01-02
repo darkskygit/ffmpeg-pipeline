@@ -12,7 +12,7 @@ use ffmpeg_sdk_builder::ensure_prebuilt_sdk;
 use ffmpeg_sdk_builder::pipeline_sdk_builder;
 
 #[cfg(not(feature = "build-from-source"))]
-const DEFAULT_SDK_TAG: &str = "sdk-v7.1.5";
+const DEFAULT_SDK_TAG: &str = "sdk-v7.1.5-r2";
 #[cfg(not(feature = "build-from-source"))]
 const DEFAULT_RELEASE_BASE_URL: &str =
     "https://github.com/darkskygit/ffmpeg-pipeline/releases/download";
