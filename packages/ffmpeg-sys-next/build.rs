@@ -1,19 +1,34 @@
+#[cfg(feature = "bindgen")]
 extern crate bindgen;
+#[cfg(feature = "bindgen")]
 extern crate cc;
+#[cfg(feature = "bindgen")]
 extern crate num_cpus;
+#[cfg(feature = "bindgen")]
 extern crate pkg_config;
+#[cfg(all(feature = "bindgen", target_env = "msvc"))]
+extern crate vcpkg;
 
 use std::env;
+#[cfg(feature = "bindgen")]
 use std::fmt::Write as FmtWrite;
+#[cfg(feature = "bindgen")]
 use std::fs::{self, File};
+#[cfg(feature = "bindgen")]
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "bindgen")]
 use std::process::Command;
+#[cfg(feature = "bindgen")]
 use std::str;
 
+#[cfg(feature = "bindgen")]
 use bindgen::callbacks::{
     EnumVariantCustomBehavior, EnumVariantValue, IntKind, MacroParsingBehavior, ParseCallbacks,
 };
+
+mod prebuilt_bindings;
+mod sha256;
 
 #[derive(Debug)]
 struct Library {
@@ -70,9 +85,11 @@ static LIBRARIES: &[Library] = &[
     },
 ];
 
+#[cfg(feature = "bindgen")]
 #[derive(Debug)]
 struct Callbacks;
 
+#[cfg(feature = "bindgen")]
 impl ParseCallbacks for Callbacks {
     fn int_macro(&self, _name: &str, value: i64) -> Option<IntKind> {
         let ch_layout_prefix = "AV_CH_";
@@ -128,6 +145,7 @@ impl ParseCallbacks for Callbacks {
     }
 }
 
+#[cfg(feature = "bindgen")]
 fn version() -> String {
     let major: u8 = env::var("CARGO_PKG_VERSION_MAJOR")
         .unwrap()
@@ -145,10 +163,12 @@ fn output() -> PathBuf {
     PathBuf::from(env::var("OUT_DIR").unwrap())
 }
 
+#[cfg(feature = "bindgen")]
 fn source() -> PathBuf {
     output().join(format!("ffmpeg-{}", version()))
 }
 
+#[cfg(feature = "bindgen")]
 fn search() -> PathBuf {
     let mut absolute = env::current_dir().unwrap();
     absolute.push(output());
@@ -157,6 +177,7 @@ fn search() -> PathBuf {
     absolute
 }
 
+#[cfg(feature = "bindgen")]
 fn fetch() -> io::Result<()> {
     let output_base_path = output();
     let clone_dest_dir = format!("ffmpeg-{}", version());
@@ -183,6 +204,7 @@ fn fetch() -> io::Result<()> {
     }
 }
 
+#[cfg(feature = "bindgen")]
 fn switch(configure: &mut Command, feature: &str, name: &str) {
     let arg = if env::var("CARGO_FEATURE_".to_string() + feature).is_ok() {
         "--enable-"
@@ -192,6 +214,7 @@ fn switch(configure: &mut Command, feature: &str, name: &str) {
     configure.arg(arg.to_string() + name);
 }
 
+#[cfg(feature = "bindgen")]
 fn get_ffmpeg_target_os() -> String {
     let cargo_target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     match cargo_target_os.as_str() {
@@ -202,6 +225,7 @@ fn get_ffmpeg_target_os() -> String {
 
 /// Find the sysroot required for a cross compilation by ffmpeg **and** bindgen
 /// @see https://github.com/rust-lang/rust-bindgen/issues/1229
+#[cfg(feature = "bindgen")]
 fn find_sysroot() -> Option<String> {
     if env::var("CARGO_FEATURE_BUILD").is_err() || env::var("HOST") == env::var("TARGET") {
         return None;
@@ -246,6 +270,7 @@ fn find_sysroot() -> Option<String> {
     None
 }
 
+#[cfg(feature = "bindgen")]
 fn build(sysroot: Option<&str>) -> io::Result<()> {
     let source_dir = source();
     if cfg!(target_os = "windows") {
@@ -691,12 +716,12 @@ fn build(sysroot: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_env = "msvc"))]
+#[cfg(all(feature = "bindgen", not(target_env = "msvc")))]
 fn try_vcpkg(_statik: bool) -> Option<Vec<PathBuf>> {
     None
 }
 
-#[cfg(target_env = "msvc")]
+#[cfg(all(feature = "bindgen", target_env = "msvc"))]
 fn try_vcpkg(statik: bool) -> Option<Vec<PathBuf>> {
     if !statik {
         env::set_var("VCPKGRS_DYNAMIC", "1");
@@ -710,10 +735,8 @@ fn try_vcpkg(statik: bool) -> Option<Vec<PathBuf>> {
         .ok()
 }
 
-fn check_features(
-    include_paths: Vec<PathBuf>,
-    infos: &[(&'static str, Option<&'static str>, &'static str)],
-) {
+#[cfg(feature = "bindgen")]
+fn check_features(include_paths: &[PathBuf], infos: &[(&str, Option<&str>, &str)]) -> String {
     let mut includes_code = String::new();
     let mut main_code = String::new();
 
@@ -777,6 +800,7 @@ fn check_features(
         File::create(out_dir.join("check.c")).expect("Failed to create file"),
         r#"
             #include <stdio.h>
+            #include <libavcodec/version.h>
             {includes_code}
 
             int main()
@@ -829,6 +853,7 @@ fn check_features(
 
     println!("stdout of {}={}", executable.display(), stdout);
 
+    let mut directives = String::new();
     for &(_, feature, var) in infos {
         if let Some(feature) = feature {
             if env::var(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_err() {
@@ -838,7 +863,7 @@ fn check_features(
         // Here so the features are listed for rust-ffmpeg at build time. Does
         // NOT represent activated features, just features that exist (hence the
         // lack of "=true" at the end)
-        println!(r#"cargo:{}="#, var);
+        writeln!(directives, r#"cargo:{}="#, var).unwrap();
 
         let var_str = format!("[{var}]", var = var);
         let pos = var_str.len()
@@ -846,18 +871,30 @@ fn check_features(
                 .find(&var_str)
                 .unwrap_or_else(|| panic!("Variable '{}' not found in stdout output", var_str));
         if &stdout[pos..pos + 1] == "1" {
-            println!(r#"cargo:rustc-cfg=feature="{}""#, var.to_lowercase());
-            println!(r#"cargo:{}=true"#, var.to_lowercase());
+            writeln!(
+                directives,
+                r#"cargo:rustc-cfg=feature="{}""#,
+                var.to_lowercase()
+            )
+            .unwrap();
+            writeln!(directives, r#"cargo:{}=true"#, var.to_lowercase()).unwrap();
         }
 
         // Also find out if defined or not (useful for cases where only the definition of a macro
         // can be used as distinction)
         if &stdout[pos + 1..pos + 2] == "1" {
-            println!(
+            writeln!(
+                directives,
                 r#"cargo:rustc-cfg=feature="{}_is_defined""#,
                 var.to_lowercase()
-            );
-            println!(r#"cargo:{}_is_defined=true"#, var.to_lowercase());
+            )
+            .unwrap();
+            writeln!(
+                directives,
+                r#"cargo:{}_is_defined=true"#,
+                var.to_lowercase()
+            )
+            .unwrap();
         }
     }
 
@@ -878,11 +915,18 @@ fn check_features(
                     + search_str.len();
 
                 if &stdout[pos..pos + 1] == "1" {
-                    println!(
+                    writeln!(
+                        directives,
                         r#"cargo:rustc-cfg=feature="{}""#,
                         &search_str[1..(search_str.len() - 1)]
-                    );
-                    println!(r#"cargo:{}=true"#, &search_str[1..(search_str.len() - 1)]);
+                    )
+                    .unwrap();
+                    writeln!(
+                        directives,
+                        r#"cargo:{}=true"#,
+                        &search_str[1..(search_str.len() - 1)]
+                    )
+                    .unwrap();
                 }
             }
         }
@@ -919,14 +963,22 @@ fn check_features(
             .expect("Variable not found in output")
             + search_str.len();
         if &stdout[pos..pos + 1] == "1" {
-            println!(r#"cargo:rustc-cfg=feature="{}""#, ffmpeg_version_flag);
-            println!(r#"cargo:{}=true"#, ffmpeg_version_flag);
+            writeln!(
+                directives,
+                r#"cargo:rustc-cfg=feature="{}""#,
+                ffmpeg_version_flag
+            )
+            .unwrap();
+            writeln!(directives, r#"cargo:{}=true"#, ffmpeg_version_flag).unwrap();
         } else {
-            println!(r#"cargo:{}="#, ffmpeg_version_flag);
+            writeln!(directives, r#"cargo:{}="#, ffmpeg_version_flag).unwrap();
         }
     }
+    print!("{directives}");
+    directives
 }
 
+#[cfg(feature = "bindgen")]
 fn search_include(include_paths: &[PathBuf], header: &str) -> String {
     for dir in include_paths {
         let include = dir.join(header);
@@ -937,6 +989,7 @@ fn search_include(include_paths: &[PathBuf], header: &str) -> String {
     format!("/usr/include/{}", header)
 }
 
+#[cfg(feature = "bindgen")]
 fn maybe_search_include(include_paths: &[PathBuf], header: &str) -> Option<String> {
     let path = search_include(include_paths, header);
     if fs::metadata(&path).is_ok() {
@@ -996,7 +1049,7 @@ fn link_sdk_dependencies(library_dir: &Path, statik: bool) {
             if has_x265 {
                 println!("cargo:rustc-link-lib=static:-bundle=libcpmt");
             }
-            for library in ["bcrypt", "ole32", "secur32", "user32", "ws2_32"] {
+            for library in ["advapi32", "bcrypt", "ole32", "secur32", "user32", "ws2_32"] {
                 println!("cargo:rustc-link-lib={library}");
             }
         }
@@ -1031,8 +1084,7 @@ fn require_static_msvc_crt(statik: bool) {
     }
 }
 
-fn configured_ffmpeg_dir(statik: bool) -> Option<Vec<PathBuf>> {
-    let ffmpeg_dir = env::var("DEP_FFSTATIC_LIBRARY").ok().map(PathBuf::from)?;
+fn link_configured_sdk(ffmpeg_dir: &Path, statik: bool) {
     let library_dir = if ffmpeg_dir.join("lib/amd64").exists()
         && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
     {
@@ -1054,18 +1106,99 @@ fn configured_ffmpeg_dir(statik: bool) -> Option<Vec<PathBuf>> {
     );
     link_to_libraries(statik);
     link_sdk_dependencies(&library_dir, statik);
-    Some(vec![ffmpeg_dir.join("include")])
+}
+
+fn link_frameworks(statik: bool) {
+    if statik
+        && matches!(
+            env::var("CARGO_CFG_TARGET_OS").as_deref(),
+            Ok("macos") | Ok("ios")
+        )
+    {
+        let frameworks = vec![
+            "AppKit",
+            "AudioToolbox",
+            "AVFoundation",
+            "CoreFoundation",
+            "CoreGraphics",
+            "CoreMedia",
+            "CoreServices",
+            "CoreVideo",
+            "Foundation",
+            "OpenCL",
+            "OpenGL",
+            "QuartzCore",
+            "Security",
+            "VideoDecodeAcceleration",
+            "VideoToolbox",
+        ];
+        for f in frameworks {
+            println!("cargo:rustc-link-lib=framework={}", f);
+        }
+    }
 }
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
+    for variable in [
+        "FFMPEG_DIR",
+        "FFMPEG_SYS_FORCE_BINDGEN",
+        "FFMPEG_SYS_EXPORT_BINDINGS_DIR",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
+    println!("cargo:rerun-if-changed=channel_layout_fixed.h");
+
     let statik = env::var("CARGO_FEATURE_STATIC").is_ok();
     require_static_msvc_crt(statik);
-    let ffmpeg_major_version: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let sdk = env::var_os("DEP_FFSTATIC_LIBRARY").map(PathBuf::from);
+    let export_dir = env::var_os("FFMPEG_SYS_EXPORT_BINDINGS_DIR").map(PathBuf::from);
+    let force = env::var_os("FFMPEG_SYS_FORCE_BINDGEN").is_some_and(|value| !value.is_empty());
+    if export_dir
+        .as_deref()
+        .is_some_and(|dir| dir.as_os_str().is_empty())
+    {
+        panic!("FFMPEG_SYS_EXPORT_BINDINGS_DIR must name an output directory");
+    }
 
+    if let Some(sdk) = &sdk {
+        println!("cargo:rerun-if-changed={}", sdk.join("include").display());
+        link_configured_sdk(sdk, statik);
+        link_frameworks(statik);
+    }
+    let prebuilt = if export_dir.is_some() {
+        Err("FFMPEG_SYS_EXPORT_BINDINGS_DIR requires generating bindings".to_owned())
+    } else if force {
+        Err("FFMPEG_SYS_FORCE_BINDGEN requires generating bindings".to_owned())
+    } else if let Some(sdk) = &sdk {
+        prebuilt_bindings::consume(sdk).map_err(|error| error.to_string())
+    } else {
+        Err("Cargo did not provide an SDK directory (DEP_FFSTATIC_LIBRARY)".to_owned())
+    };
+    if let Err(reason) = prebuilt {
+        #[cfg(feature = "bindgen")]
+        {
+            if export_dir.is_none() && !force {
+                println!("cargo:warning=Prebuilt FFmpeg bindings unavailable: {reason}");
+            }
+            generate_bindings(sdk.as_deref(), export_dir.as_deref(), statik);
+        }
+        #[cfg(not(feature = "bindgen"))]
+        panic!(
+            "Prebuilt FFmpeg bindings unavailable: {}. Enable ffmpeg-sys-next/bindgen or use an SDK with matching prebuilt bindings.",
+            reason
+        );
+    }
+}
+
+#[cfg(feature = "bindgen")]
+fn generate_bindings(sdk: Option<&Path>, export_dir: Option<&Path>, statik: bool) {
+    let ffmpeg_major_version: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    if export_dir.is_some() && sdk.is_none() {
+        panic!("FFMPEG_SYS_EXPORT_BINDINGS_DIR requires an FFmpeg SDK. Set FFMPEG_DIR to the SDK directory.");
+    }
     let sysroot = find_sysroot();
-    let include_paths: Vec<PathBuf> = if let Some(paths) = configured_ffmpeg_dir(statik) {
-        paths
+    let include_paths: Vec<PathBuf> = if let Some(sdk) = sdk {
+        vec![sdk.join("include")]
     } else if env::var("CARGO_FEATURE_BUILD").is_ok() {
         println!(
             "cargo:rustc-link-search=native={}",
@@ -1183,36 +1316,12 @@ fn main() {
             .include_paths
     };
 
-    if statik
-        && matches!(
-            env::var("CARGO_CFG_TARGET_OS").as_deref(),
-            Ok("macos") | Ok("ios")
-        )
-    {
-        let frameworks = vec![
-            "AppKit",
-            "AudioToolbox",
-            "AVFoundation",
-            "CoreFoundation",
-            "CoreGraphics",
-            "CoreMedia",
-            "CoreServices",
-            "CoreVideo",
-            "Foundation",
-            "OpenCL",
-            "OpenGL",
-            "QuartzCore",
-            "Security",
-            "VideoDecodeAcceleration",
-            "VideoToolbox",
-        ];
-        for f in frameworks {
-            println!("cargo:rustc-link-lib=framework={}", f);
-        }
+    if sdk.is_none() {
+        link_frameworks(statik);
     }
 
-    check_features(
-        include_paths.clone(),
+    let directives = check_features(
+        &include_paths,
         &[
             ("libavutil/avutil.h", None, "FF_API_OLD_AVOPTIONS"),
             ("libavutil/avutil.h", None, "FF_API_PIX_FMT"),
@@ -1517,107 +1626,7 @@ fn main() {
         .iter()
         .map(|include| format!("-I{}", include.to_string_lossy()));
 
-    // The bindgen::Builder is the main entry point
-    // to bindgen, and lets you build up options for
-    // the resulting bindings.
-    let mut builder = bindgen::Builder::default()
-        .clang_args(clang_includes)
-        .ctypes_prefix("libc")
-        // https://github.com/rust-lang/rust-bindgen/issues/550
-        .blocklist_type("max_align_t")
-        .blocklist_function("_.*")
-        // Blocklist functions with u128 in signature.
-        // https://github.com/zmwangx/rust-ffmpeg-sys/issues/1
-        // https://github.com/rust-lang/rust-bindgen/issues/1549
-        .blocklist_function("acoshl")
-        .blocklist_function("acosl")
-        .blocklist_function("asinhl")
-        .blocklist_function("asinl")
-        .blocklist_function("atan2l")
-        .blocklist_function("atanhl")
-        .blocklist_function("atanl")
-        .blocklist_function("cbrtl")
-        .blocklist_function("ceill")
-        .blocklist_function("copysignl")
-        .blocklist_function("coshl")
-        .blocklist_function("cosl")
-        .blocklist_function("dreml")
-        .blocklist_function("ecvt_r")
-        .blocklist_function("erfcl")
-        .blocklist_function("erfl")
-        .blocklist_function("exp2l")
-        .blocklist_function("expl")
-        .blocklist_function("expm1l")
-        .blocklist_function("fabsl")
-        .blocklist_function("fcvt_r")
-        .blocklist_function("fdiml")
-        .blocklist_function("finitel")
-        .blocklist_function("floorl")
-        .blocklist_function("fmal")
-        .blocklist_function("fmaxl")
-        .blocklist_function("fminl")
-        .blocklist_function("fmodl")
-        .blocklist_function("frexpl")
-        .blocklist_function("gammal")
-        .blocklist_function("hypotl")
-        .blocklist_function("ilogbl")
-        .blocklist_function("isinfl")
-        .blocklist_function("isnanl")
-        .blocklist_function("j0l")
-        .blocklist_function("j1l")
-        .blocklist_function("jnl")
-        .blocklist_function("ldexpl")
-        .blocklist_function("lgammal")
-        .blocklist_function("lgammal_r")
-        .blocklist_function("llrintl")
-        .blocklist_function("llroundl")
-        .blocklist_function("log10l")
-        .blocklist_function("log1pl")
-        .blocklist_function("log2l")
-        .blocklist_function("logbl")
-        .blocklist_function("logl")
-        .blocklist_function("lrintl")
-        .blocklist_function("lroundl")
-        .blocklist_function("modfl")
-        .blocklist_function("nanl")
-        .blocklist_function("nearbyintl")
-        .blocklist_function("nextafterl")
-        .blocklist_function("nexttoward")
-        .blocklist_function("nexttowardf")
-        .blocklist_function("nexttowardl")
-        .blocklist_function("powl")
-        .blocklist_function("qecvt")
-        .blocklist_function("qecvt_r")
-        .blocklist_function("qfcvt")
-        .blocklist_function("qfcvt_r")
-        .blocklist_function("qgcvt")
-        .blocklist_function("remainderl")
-        .blocklist_function("remquol")
-        .blocklist_function("rintl")
-        .blocklist_function("roundl")
-        .blocklist_function("scalbl")
-        .blocklist_function("scalblnl")
-        .blocklist_function("scalbnl")
-        .blocklist_function("significandl")
-        .blocklist_function("sinhl")
-        .blocklist_function("sinl")
-        .blocklist_function("sqrtl")
-        .blocklist_function("strtold")
-        .blocklist_function("tanhl")
-        .blocklist_function("tanl")
-        .blocklist_function("tgammal")
-        .blocklist_function("truncl")
-        .blocklist_function("y0l")
-        .blocklist_function("y1l")
-        .blocklist_function("ynl")
-        .opaque_type("__mingw_ldbl_type_t")
-        .default_enum_style(bindgen::EnumVariation::Rust {
-            non_exhaustive: env::var("CARGO_FEATURE_NON_EXHAUSTIVE_ENUMS").is_ok(),
-        })
-        .prepend_enum_name(false)
-        .derive_eq(true)
-        .size_t_is_usize(true)
-        .parse_callbacks(Box::new(Callbacks));
+    let mut builder = configure_bindgen(clang_includes);
 
     if let Some(sysroot) = sysroot.as_deref() {
         builder = builder.clang_arg(format!("--sysroot={}", sysroot));
@@ -1740,7 +1749,115 @@ fn main() {
         .expect("Unable to generate bindings");
 
     // Write the bindings to the $OUT_DIR/bindings.rs file.
+    let destination = output().join("bindings.rs");
     bindings
-        .write_to_file(output().join("bindings.rs"))
+        .write_to_file(&destination)
         .expect("Couldn't write bindings!");
+
+    if let (Some(sdk), Some(export_dir)) = (sdk, export_dir) {
+        prebuilt_bindings::export(sdk, export_dir, &directives, &destination)
+            .unwrap_or_else(|error| panic!("Could not export FFmpeg bindings: {}", error));
+    }
+}
+
+#[cfg(feature = "bindgen")]
+fn configure_bindgen(clang_includes: impl Iterator<Item = String>) -> bindgen::Builder {
+    bindgen::Builder::default()
+        .clang_args(clang_includes)
+        .ctypes_prefix("libc")
+        // https://github.com/rust-lang/rust-bindgen/issues/550
+        .blocklist_type("max_align_t")
+        .blocklist_function("_.*")
+        // Blocklist functions with u128 in signature.
+        // https://github.com/zmwangx/rust-ffmpeg-sys/issues/1
+        // https://github.com/rust-lang/rust-bindgen/issues/1549
+        .blocklist_function("acoshl")
+        .blocklist_function("acosl")
+        .blocklist_function("asinhl")
+        .blocklist_function("asinl")
+        .blocklist_function("atan2l")
+        .blocklist_function("atanhl")
+        .blocklist_function("atanl")
+        .blocklist_function("cbrtl")
+        .blocklist_function("ceill")
+        .blocklist_function("copysignl")
+        .blocklist_function("coshl")
+        .blocklist_function("cosl")
+        .blocklist_function("dreml")
+        .blocklist_function("ecvt_r")
+        .blocklist_function("erfcl")
+        .blocklist_function("erfl")
+        .blocklist_function("exp2l")
+        .blocklist_function("expl")
+        .blocklist_function("expm1l")
+        .blocklist_function("fabsl")
+        .blocklist_function("fcvt_r")
+        .blocklist_function("fdiml")
+        .blocklist_function("finitel")
+        .blocklist_function("floorl")
+        .blocklist_function("fmal")
+        .blocklist_function("fmaxl")
+        .blocklist_function("fminl")
+        .blocklist_function("fmodl")
+        .blocklist_function("frexpl")
+        .blocklist_function("gammal")
+        .blocklist_function("hypotl")
+        .blocklist_function("ilogbl")
+        .blocklist_function("isinfl")
+        .blocklist_function("isnanl")
+        .blocklist_function("j0l")
+        .blocklist_function("j1l")
+        .blocklist_function("jnl")
+        .blocklist_function("ldexpl")
+        .blocklist_function("lgammal")
+        .blocklist_function("lgammal_r")
+        .blocklist_function("llrintl")
+        .blocklist_function("llroundl")
+        .blocklist_function("log10l")
+        .blocklist_function("log1pl")
+        .blocklist_function("log2l")
+        .blocklist_function("logbl")
+        .blocklist_function("logl")
+        .blocklist_function("lrintl")
+        .blocklist_function("lroundl")
+        .blocklist_function("modfl")
+        .blocklist_function("nanl")
+        .blocklist_function("nearbyintl")
+        .blocklist_function("nextafterl")
+        .blocklist_function("nexttoward")
+        .blocklist_function("nexttowardf")
+        .blocklist_function("nexttowardl")
+        .blocklist_function("powl")
+        .blocklist_function("qecvt")
+        .blocklist_function("qecvt_r")
+        .blocklist_function("qfcvt")
+        .blocklist_function("qfcvt_r")
+        .blocklist_function("qgcvt")
+        .blocklist_function("remainderl")
+        .blocklist_function("remquol")
+        .blocklist_function("rintl")
+        .blocklist_function("roundl")
+        .blocklist_function("scalbl")
+        .blocklist_function("scalblnl")
+        .blocklist_function("scalbnl")
+        .blocklist_function("significandl")
+        .blocklist_function("sinhl")
+        .blocklist_function("sinl")
+        .blocklist_function("sqrtl")
+        .blocklist_function("strtold")
+        .blocklist_function("tanhl")
+        .blocklist_function("tanl")
+        .blocklist_function("tgammal")
+        .blocklist_function("truncl")
+        .blocklist_function("y0l")
+        .blocklist_function("y1l")
+        .blocklist_function("ynl")
+        .opaque_type("__mingw_ldbl_type_t")
+        .default_enum_style(bindgen::EnumVariation::Rust {
+            non_exhaustive: env::var("CARGO_FEATURE_NON_EXHAUSTIVE_ENUMS").is_ok(),
+        })
+        .prepend_enum_name(false)
+        .derive_eq(true)
+        .size_t_is_usize(true)
+        .parse_callbacks(Box::new(Callbacks))
 }

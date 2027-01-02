@@ -239,6 +239,7 @@ impl FFmpegCompiler {
 
         #[cfg(target_os = "windows")]
         {
+            dynamic_link_libs.push("advapi32".to_string());
             dynamic_link_libs.push("user32".to_string());
             dynamic_link_libs.push("ole32".to_string());
             if self.components.contains(&Component::X265) {

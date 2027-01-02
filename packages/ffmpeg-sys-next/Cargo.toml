@@ -17,13 +17,13 @@ ffmpeg-pipeline-sdk = { workspace = true, default-features = false }
 libc = "0.2"
 
 [build-dependencies]
-num_cpus = "1.17"
-cc = "1.2"
-pkg-config = "0.3"
-bindgen = { version = "0.72", default-features = false, features = ["runtime"] }
+num_cpus = { version = "1.17", optional = true }
+cc = { version = "1.2", optional = true }
+pkg-config = { version = "0.3", optional = true }
+bindgen = { version = "0.72", default-features = false, features = ["runtime"], optional = true }
 
 [target.'cfg(target_env = "msvc")'.build-dependencies]
-vcpkg = "0.2"
+vcpkg = { version = "0.2", optional = true }
 
 [features]
 default = [
@@ -35,7 +35,8 @@ default = [
 ]
 
 static = []
-build = ["static", "ffmpeg-pipeline-sdk/build-from-source"]
+bindgen = ["dep:bindgen", "dep:cc", "dep:num_cpus", "dep:pkg-config", "dep:vcpkg"]
+build = ["static", "bindgen", "ffmpeg-pipeline-sdk/build-from-source"]
 
 # mark enums in generated bindings as #[non_exhaustive]
 non-exhaustive-enums = []

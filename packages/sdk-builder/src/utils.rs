@@ -5,7 +5,8 @@ use std::fs;
 use std::io::{self, Result, Write};
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tar::Archive;
 
 pub const CACHE_FILE: &str = ".ffmpeg_build_cache";
@@ -256,16 +257,17 @@ pub fn download_file(url: &str, destination: &Path, verbose: bool) -> Result<()>
         verbose,
     );
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(io::Error::other)?;
-    let mut response = client
+    let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(300))
+        .tls_connector(Arc::new(tls))
+        .build();
+    let response = agent
         .get(url)
-        .send()
-        .map_err(|e| io::Error::other(format!("Download failed: {}", e)))?;
+        .call()
+        .map_err(|error| io::Error::other(format!("Download failed: {error}")))?;
 
-    if !response.status().is_success() {
+    if !(200..300).contains(&response.status()) {
         return Err(io::Error::other(format!(
             "Download failed, HTTP status: {}",
             response.status()
@@ -273,7 +275,7 @@ pub fn download_file(url: &str, destination: &Path, verbose: bool) -> Result<()>
     }
 
     let mut file = fs::File::create(destination)?;
-    io::copy(&mut response, &mut file)?;
+    io::copy(&mut response.into_reader(), &mut file)?;
 
     log_success(
         &format!("Download completed: {}", destination.display()),
@@ -386,24 +388,6 @@ pub fn update_cache(build_path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::cmake_generator_args;
-
-    #[test]
-    fn configures_visual_studio_generator_architecture() {
-        assert_eq!(
-            cmake_generator_args(Some("Visual Studio 18 2026")),
-            ["-G", "Visual Studio 18 2026", "-A", "x64", "-T", "host=x64"]
-        );
-    }
-
-    #[test]
-    fn lets_cmake_choose_when_generator_is_unset() {
-        assert!(cmake_generator_args(None).is_empty());
-    }
-}
-
 #[cfg(all(feature = "build-from-source", not(target_os = "windows")))]
 pub fn make_install(source: &Path, jobs: usize, component: &str) -> Result<()> {
     let output = Command::new("make")
@@ -448,4 +432,22 @@ pub fn run_msys_script(directory: &Path, sdk: &Path, script: &str, component: &s
         .args(["/C", "run.bat"])
         .output();
     handle_command_output(output, &format!("build {component}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cmake_generator_args;
+
+    #[test]
+    fn configures_visual_studio_generator_architecture() {
+        assert_eq!(
+            cmake_generator_args(Some("Visual Studio 18 2026")),
+            ["-G", "Visual Studio 18 2026", "-A", "x64", "-T", "host=x64"]
+        );
+    }
+
+    #[test]
+    fn lets_cmake_choose_when_generator_is_unset() {
+        assert!(cmake_generator_args(None).is_empty());
+    }
 }

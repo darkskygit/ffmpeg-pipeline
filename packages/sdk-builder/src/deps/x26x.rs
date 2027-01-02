@@ -53,6 +53,7 @@ pub fn build_x265(sources: &Path, output: &Path, jobs: usize, verbose: bool) -> 
         )?;
     }
     let source = checkout.join("source");
+    patch_x265_nasm_flags(&source)?;
     let builds = output.join("_build/x265-4.2");
     let high_prefix = builds.join("high");
     let low_prefix = builds.join("low");
@@ -151,10 +152,53 @@ pub fn build_x265(sources: &Path, output: &Path, jobs: usize, verbose: bool) -> 
         .collect::<Vec<_>>()
         .join("\n");
     pc.push_str(if cfg!(target_os = "windows") {
-        "\nLibs.private: -llibcpmt\n"
+        "\nLibs.private: -llibcpmt -ladvapi32\n"
     } else {
         "\nLibs.private: -lc++\n"
     });
     fs::write(output.join("lib/pkgconfig/x265.pc"), pc)?;
     Ok(())
+}
+
+/// CMake 4.x isolates `enable_language(ASM_NASM)`, dropping `set(NASM_FLAGS ... PARENT_SCOPE)`
+/// before the root `CMakeLists.txt` creates MSVC NASM custom commands.
+fn patch_x265_nasm_flags(source: &Path) -> io::Result<()> {
+    const OLD: &str = "set(NASM_FLAGS ${ARGS} ${ASM_FLAGS} PARENT_SCOPE)";
+    const NEW: &str = "set(NASM_FLAGS ${ARGS} ${ASM_FLAGS} CACHE INTERNAL \"nasm flags\")";
+    let file = source.join("cmake/CMakeASM_NASMInformation.cmake");
+    let contents = fs::read_to_string(&file)?;
+    if contents.contains(NEW) {
+        return Ok(());
+    }
+    if !contents.contains(OLD) {
+        return Err(io::Error::other(format!(
+            "unexpected x265 NASM rules in {}",
+            file.display()
+        )));
+    }
+    fs::write(&file, contents.replacen(OLD, NEW, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::patch_x265_nasm_flags;
+    use std::fs;
+
+    #[test]
+    fn patch_x265_nasm_flags_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cmake/CMakeASM_NASMInformation.cmake");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "set(NASM_FLAGS ${ARGS} ${ASM_FLAGS} PARENT_SCOPE)\n").unwrap();
+
+        patch_x265_nasm_flags(dir.path()).unwrap();
+        let once = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            once,
+            "set(NASM_FLAGS ${ARGS} ${ASM_FLAGS} CACHE INTERNAL \"nasm flags\")\n"
+        );
+
+        patch_x265_nasm_flags(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), once);
+    }
 }

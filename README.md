@@ -49,6 +49,22 @@ recipe = "legacy-7.1.5"
 
 Prebuilt SDKs default to Cargo's `OUT_DIR`. Set `FFMPEG_SDK_CACHE_DIR` (or top-level `cache_dir` in `FFMPEG_SDK_LOCK`) to persist and share the cache across clean builds and linked git worktrees. Builds without a lock use `FFMPEG_SDK_TAG` or the default release. An SDK download or verification error fails the build. The `build-from-source` feature explicitly requests a source build when neither SDK override is present.
 
+SDKs produced by the release workflow include Rust bindings under `bindings/<target>/`. The workspace can use these without bindgen, libclang, or a C feature probe when the target, `ffmpeg-sys-next` version, FFmpeg component features, enum mode, and header digest match. A platform linker is still required to link the Rust build.
+
+Use bindgen for an older SDK such as `sdk-v7.1.5`, a custom header or feature set, or a system FFmpeg build. To build the pipeline with bindgen from this workspace, run
+
+```sh
+cargo build -p ffmpeg-pipeline -p ffmpeg-sys-next --features ffmpeg-sys-next/bindgen
+```
+
+In a consuming workspace, enable the `bindgen` feature for this `ffmpeg-sys-next` crate in `Cargo.toml`. The workspace's source-build feature already enables bindgen. Set a nonempty `FFMPEG_SYS_FORCE_BINDGEN` to regenerate bindings even when a matching bundle is available.
+
+To generate and attach a bundle to a local SDK, set `FFMPEG_DIR` to its root and run:
+
+```sh
+FFMPEG_SYS_EXPORT_BINDINGS_DIR="$FFMPEG_DIR/bindings" cargo build --locked -p ffmpeg-sys-next --features bindgen
+```
+
 Borrow a buffered input through `audio_decoder` or `video_decoder` and a buffered output through `encoder` or `encoder_preferred`. For file contexts, use the constructors on `Decoder` and `Encoder`.
 
 Create video parameters with `EncodeParams::video` before opening the encoder. For a second track, call `Encoder::add_preferred_stream` before writing the header. For in-memory MP4 with `+faststart`, use `output_buffer` and pass `("movflags", "+faststart")` to `write_header_with_options`. Call `Encoder::finish()` before taking the output writer to flush the codecs and write the trailer.

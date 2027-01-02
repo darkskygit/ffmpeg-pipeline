@@ -87,11 +87,15 @@ impl<'a> FFmpegBuilder<'a> {
     /// 幂等应用 FFMPEG_PATCHES: 反向可应用说明已打过, 正向可应用则打上, 两者都失败则报错
     fn apply_ffmpeg_patches(&self, ffmpeg_dir: &Path) -> Result<()> {
         for (name, patch) in FFMPEG_PATCHES {
-            if Self::git_apply(ffmpeg_dir, patch, &["apply", "--reverse", "--check"])? {
+            if Self::git_apply(
+                ffmpeg_dir,
+                patch,
+                &["apply", "--ignore-space-change", "--reverse", "--check"],
+            )? {
                 utils::log_info(&format!("FFmpeg 补丁已存在, 跳过: {name}"), self.verbose);
                 continue;
             }
-            if Self::git_apply(ffmpeg_dir, patch, &["apply"])? {
+            if Self::git_apply(ffmpeg_dir, patch, &["apply", "--ignore-space-change"])? {
                 utils::log_info(&format!("已应用 FFmpeg 补丁: {name}"), self.verbose);
                 continue;
             }

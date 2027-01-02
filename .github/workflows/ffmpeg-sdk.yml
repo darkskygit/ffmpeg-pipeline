@@ -55,12 +55,68 @@ jobs:
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: cargo run --locked --release -p ffmpeg-sdk-builder --features build-from-source --bin build-ffmpeg-sdk -- --output ffmpeg-sdk
-      - name: Validate SDK and in-memory media round trips
+      - name: Generate prebuilt bindings (macOS)
+        if: runner.os == 'macOS'
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-sdk
+          FFMPEG_SYS_EXPORT_BINDINGS_DIR: ${{ github.workspace }}/ffmpeg-sdk/bindings
+        run: |
+          if [[ -z "${LIBCLANG_PATH:-}" ]]; then
+            unset LIBCLANG_PATH
+            if developer_dir="$(xcode-select -p)" && [[ -f "$developer_dir/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib" ]]; then
+              export LIBCLANG_PATH="$developer_dir/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+            elif [[ -f /Library/Developer/CommandLineTools/usr/lib/libclang.dylib ]]; then
+              export LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib
+            fi
+          fi
+          if [[ -z "${SDKROOT:-}" ]] && sdkroot="$(xcrun --show-sdk-path)" && [[ -n "$sdkroot" ]]; then
+            export SDKROOT="$sdkroot"
+          fi
+          cargo build --locked -p ffmpeg-sys-next --features bindgen
+          for file in manifest.txt features.txt bindings.rs; do
+            test -s "ffmpeg-sdk/bindings/${{ matrix.target }}/$file"
+          done
+      - name: Generate prebuilt bindings (Windows)
+        if: runner.os == 'Windows'
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-sdk
+          FFMPEG_SYS_EXPORT_BINDINGS_DIR: ${{ github.workspace }}/ffmpeg-sdk/bindings
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          if (-not $env:LIBCLANG_PATH -and (Test-Path 'C:\Program Files\LLVM\bin')) {
+            $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+          }
+          cargo build --locked -p ffmpeg-sys-next --features bindgen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in @('manifest.txt', 'features.txt', 'bindings.rs')) {
+            $path = "ffmpeg-sdk/bindings/${{ matrix.target }}/$file"
+            if (-not (Test-Path $path) -or (Get-Item $path).Length -le 0) {
+              throw "Missing or empty binding file: $path"
+            }
+          }
+      - name: Validate SDK and in-memory media round trips (macOS, zero-bindgen)
+        if: runner.os == 'macOS'
         env:
           FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-sdk
           FFMPEG_REQUIRE_PIPELINE_SDK: "1"
-          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
-        run: cargo test --locked --workspace --features ffmpeg-sdk-builder/build-from-source
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target-verify
+        run: |
+          unset LIBCLANG_PATH SDKROOT FFMPEG_SYS_EXPORT_BINDINGS_DIR FFMPEG_SYS_FORCE_BINDGEN
+          cargo test --locked --workspace
+          cargo test --locked -p ffmpeg-sdk-builder --features build-from-source
+      - name: Validate SDK and in-memory media round trips (Windows, zero-bindgen)
+        if: runner.os == 'Windows'
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-sdk
+          FFMPEG_REQUIRE_PIPELINE_SDK: "1"
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target-verify
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          Remove-Item Env:LIBCLANG_PATH,Env:SDKROOT,Env:FFMPEG_SYS_EXPORT_BINDINGS_DIR,Env:FFMPEG_SYS_FORCE_BINDGEN -ErrorAction SilentlyContinue
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p ffmpeg-sdk-builder --features build-from-source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package SDK
         shell: bash
         run: |

@@ -131,7 +131,7 @@ fn stage_sdk(source: &Path, destination: &Path) -> io::Result<()> {
     let stage = tempfile::tempdir_in(parent)?;
     let staged_sdk = stage.path().join("sdk");
     fs::create_dir(&staged_sdk)?;
-    for directory in ["include", "lib", "share"] {
+    for directory in ["include", "lib", "share", "bindings"] {
         let artifacts = source.join(directory);
         if artifacts.exists() {
             copy_dir(&artifacts, &staged_sdk.join(directory))?;
@@ -261,6 +261,9 @@ mod tests {
             fs::create_dir_all(source.join("lib/pkgconfig")).unwrap();
             fs::write(source.join("lib").join(format!("lib{library}.a")), []).unwrap();
         }
+        let bindings = source.join("bindings/example-target");
+        fs::create_dir_all(&bindings).unwrap();
+        fs::write(bindings.join("manifest.txt"), "schema=1\n").unwrap();
         fs::create_dir_all(source.join("_build")).unwrap();
         fs::write(source.join("_build/intermediate"), []).unwrap();
         fs::write(
@@ -273,6 +276,10 @@ mod tests {
 
         assert!(is_valid_sdk(&destination));
         assert!(!destination.join("_build").exists());
+        assert_eq!(
+            fs::read_to_string(destination.join("bindings/example-target/manifest.txt")).unwrap(),
+            "schema=1\n"
+        );
         assert_eq!(
             fs::read_to_string(destination.join("lib/pkgconfig/libavutil.pc")).unwrap(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\n"

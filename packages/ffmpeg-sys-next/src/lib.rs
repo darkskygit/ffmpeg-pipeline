@@ -10,6 +10,7 @@
 #![allow(clippy::ptr_offset_with_cast)]
 #![allow(clippy::useless_transmute)]
 #![allow(unnecessary_transmutes)]
+#![allow(unknown_lints, duplicate_parameter_names)]
 #![allow(suspicious_runtime_symbol_definitions)]
 #![allow(unpredictable_function_pointer_comparisons)]
 
