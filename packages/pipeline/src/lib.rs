@@ -17,7 +17,8 @@ pub use decode::{Decoder, Frame, FrameProcess};
 pub use encode::{EncodeParams, Encoder, OpusApplication, OpusEncodeOptions};
 pub use io::{
     input_buffer, input_buffer_with_format, input_buffer_with_format_options, input_file,
-    input_reader, output_buffer, output_file, output_writer, read_attachment,
+    input_reader, output_buffer, output_file, output_writer, read_attachment, BufferedInput,
+    BufferedOutput,
 };
 pub use parse::{parse_stream_info, parse_video_group};
 pub use remux::{remux, RemuxRequest, RemuxStream};
@@ -33,7 +34,6 @@ use ffmpeg_next::{
     ffi::{AV_LOG_ERROR, AV_LOG_INFO, AV_LOG_TRACE, AV_LOG_WARNING},
     sys::{av_log_set_level, AV_LOG_DEBUG},
 };
-use log::{debug, error};
 use std::{path::Path, time::Instant};
 
 pub fn initialize(level: log::Level) -> Result<(), ffmpeg_next::Error> {
@@ -58,14 +58,14 @@ mod tests {
     pub(crate) fn encoded_ogg() -> Vec<u8> {
         let mut output = output_buffer("ogg").unwrap();
         {
-            let mut encoder = Encoder::new(
-                output.as_mut(),
-                Id::OPUS,
-                EncodeParams::default()
-                    .with_bitrate(64 * 1024)
-                    .with_vbr(true),
-            )
-            .unwrap();
+            let mut encoder = output
+                .encoder(
+                    Id::OPUS,
+                    EncodeParams::default()
+                        .with_bitrate(64 * 1024)
+                        .with_vbr(true),
+                )
+                .unwrap();
             encoder.write_header().unwrap();
             let (format, samples, layout, rate) = match encoder.get_encoder() {
                 StreamEncoder::Audio(encoder) => (
@@ -86,8 +86,7 @@ mod tests {
                 encoder.send_frame(&StreamFrame::Audio(frame)).unwrap();
                 encoder.encode_frame().unwrap();
             }
-            encoder.send_frame(&StreamFrame::Eof).unwrap();
-            encoder.encode_frame().unwrap();
+            encoder.finish().unwrap();
         }
         output.into_inner::<Cursor<Vec<u8>>>().unwrap().into_inner()
     }

@@ -108,26 +108,53 @@ fn required_value(
 }
 
 fn stage_sdk(source: &Path, destination: &Path) -> io::Result<()> {
-    if destination.exists() {
-        if !is_valid_sdk(destination) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "refusing to replace a directory that is not an FFmpeg SDK: {}",
-                    destination.display()
-                ),
-            ));
-        }
-        fs::remove_dir_all(destination)?;
+    if destination.exists() && !is_valid_sdk(destination) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "refusing to replace a directory that is not an FFmpeg SDK: {}",
+                destination.display()
+            ),
+        ));
     }
-    fs::create_dir_all(destination)?;
+    if !is_valid_sdk(source) {
+        return Err(io::Error::other(format!(
+            "generated SDK is incomplete: {}",
+            source.display()
+        )));
+    }
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let stage = tempfile::tempdir_in(parent)?;
+    let staged_sdk = stage.path().join("sdk");
+    fs::create_dir(&staged_sdk)?;
     for directory in ["include", "lib", "share"] {
-        let source = source.join(directory);
-        if source.exists() {
-            copy_dir(&source, &destination.join(directory))?;
+        let artifacts = source.join(directory);
+        if artifacts.exists() {
+            copy_dir(&artifacts, &staged_sdk.join(directory))?;
         }
     }
-    make_pkg_config_relocatable(&destination.join("lib/pkgconfig"))?;
+    make_pkg_config_relocatable(source, &staged_sdk.join("lib/pkgconfig"))?;
+    if !is_valid_sdk(&staged_sdk) {
+        return Err(io::Error::other("staged FFmpeg SDK is incomplete"));
+    }
+
+    let previous = stage.path().join("previous");
+    if destination.exists() {
+        fs::rename(destination, &previous)?;
+    }
+    if let Err(error) = fs::rename(&staged_sdk, destination) {
+        if previous.exists() {
+            if let Err(restore) = fs::rename(&previous, destination) {
+                let retained = stage.keep();
+                return Err(io::Error::other(format!("SDK replace failed: {error}; restore failed: {restore}; previous SDK retained in {}", retained.display())));
+            }
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -150,7 +177,7 @@ fn absolute_path(path: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-fn make_pkg_config_relocatable(directory: &Path) -> io::Result<()> {
+fn make_pkg_config_relocatable(source: &Path, directory: &Path) -> io::Result<()> {
     if !directory.exists() {
         return Ok(());
     }
@@ -160,15 +187,16 @@ fn make_pkg_config_relocatable(directory: &Path) -> io::Result<()> {
             continue;
         }
         let contents = fs::read_to_string(&path)?;
+        let prefix = source.to_string_lossy();
+        let slash_prefix = prefix.replace('\\', "/");
         let mut lines = contents.lines();
-        let Some(first_line) = lines.next() else {
-            continue;
-        };
-        if first_line.starts_with("prefix=") {
-            let mut relocated = String::from("prefix=${pcfiledir}/../..\n");
-            relocated.push_str(&lines.collect::<Vec<_>>().join("\n"));
-            relocated.push('\n');
-            fs::write(path, relocated)?;
+        if lines.next().is_some_and(|line| line.starts_with("prefix=")) {
+            let relocated = lines
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace(prefix.as_ref(), "${prefix}")
+                .replace(&slash_prefix, "${prefix}");
+            fs::write(path, format!("prefix=${{pcfiledir}}/../..\n{relocated}\n"))?;
         }
     }
     Ok(())
@@ -219,14 +247,21 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let source = temporary.path().join("source");
         let destination = temporary.path().join("destination");
-        fs::create_dir_all(source.join("include/libavutil")).unwrap();
-        fs::create_dir_all(source.join("lib")).unwrap();
-        fs::create_dir_all(source.join("lib/pkgconfig")).unwrap();
-        fs::create_dir_all(source.join("_build")).unwrap();
-        fs::write(source.join("include/libavutil/avutil.h"), []).unwrap();
-        for library in ["avutil", "avcodec", "avformat"] {
+        for (library, header) in [
+            ("avutil", "avutil"),
+            ("avutil", "audio_fifo"),
+            ("avcodec", "avcodec"),
+            ("avformat", "avformat"),
+            ("swresample", "swresample"),
+            ("swscale", "swscale"),
+        ] {
+            let dir = source.join("include").join(format!("lib{library}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{header}.h")), []).unwrap();
+            fs::create_dir_all(source.join("lib/pkgconfig")).unwrap();
             fs::write(source.join("lib").join(format!("lib{library}.a")), []).unwrap();
         }
+        fs::create_dir_all(source.join("_build")).unwrap();
         fs::write(source.join("_build/intermediate"), []).unwrap();
         fs::write(
             source.join("lib/pkgconfig/libavutil.pc"),
@@ -242,6 +277,9 @@ mod tests {
             fs::read_to_string(destination.join("lib/pkgconfig/libavutil.pc")).unwrap(),
             "prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\n"
         );
+        fs::remove_file(source.join("include/libavutil/avutil.h")).unwrap();
+        assert!(stage_sdk(&source, &destination).is_err());
+        assert!(is_valid_sdk(&destination));
     }
 
     #[test]

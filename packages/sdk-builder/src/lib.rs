@@ -12,6 +12,7 @@ mod platform; // 提供平台检测
 mod prebuilt;
 #[cfg(feature = "build-from-source")]
 mod preset;
+mod sdk_lock;
 #[cfg(feature = "build-from-source")]
 mod types;
 #[cfg_attr(not(feature = "build-from-source"), allow(dead_code))]
@@ -21,9 +22,10 @@ mod utils;
 pub use builder::FFmpegBuilder;
 #[cfg(feature = "build-from-source")]
 pub use error::FFmpegError;
-pub use prebuilt::{ensure_prebuilt_sdk, is_valid_sdk};
+pub use prebuilt::{ensure_prebuilt_sdk, is_valid_sdk, validate_sdk};
 #[cfg(feature = "build-from-source")]
 pub use preset::pipeline_sdk_builder;
+pub use sdk_lock::{sdk_cache_root, SdkRelease};
 #[cfg(feature = "build-from-source")]
 pub use types::{AudioCodec, Component, MuxerFormat, VideoCodec};
 
@@ -142,6 +144,12 @@ impl FFmpegCompiler {
 
         // 如果设置了环境变量 FFMPEG_DIR，则跳过编译
         if let Some(ffmpeg_dir) = self.check_ffmpeg_dir() {
+            if !is_valid_sdk(&ffmpeg_dir) {
+                return Err(std::io::Error::other(format!(
+                    "invalid FFMPEG_DIR: {}",
+                    ffmpeg_dir.display()
+                )));
+            }
             return self.generate_output(ffmpeg_dir);
         }
 
@@ -187,8 +195,6 @@ impl FFmpegCompiler {
         let mut link_libs = vec![
             "avcodec".to_string(),
             "avformat".to_string(),
-            "avfilter".to_string(),
-            "avdevice".to_string(),
             "avutil".to_string(),
             "swscale".to_string(),
             "swresample".to_string(),
@@ -199,6 +205,8 @@ impl FFmpegCompiler {
             match component {
                 Component::Opus => link_libs.push("opus".to_string()),
                 Component::AOM => link_libs.push("aom".to_string()),
+                Component::X264 => link_libs.push("x264".to_string()),
+                Component::X265 => link_libs.push("x265".to_string()),
                 Component::ZLib => {
                     if cfg!(target_os = "windows") {
                         link_libs.push("zlib".to_string())
@@ -233,6 +241,9 @@ impl FFmpegCompiler {
         {
             dynamic_link_libs.push("user32".to_string());
             dynamic_link_libs.push("ole32".to_string());
+            if self.components.contains(&Component::X265) {
+                dynamic_link_libs.push("static:-bundle=libcpmt".to_string());
+            }
         }
 
         let rustc_flags = vec![
@@ -275,7 +286,7 @@ impl FFmpegCompiler {
         }
 
         format!(
-            "builder_revision=4\nplatform={}\ncomponents={}\naudio_codecs={}\nvideo_codecs={}\nmuxer_formats={}\nhwaccel={}\n",
+            "builder_revision=6\nplatform={}\ncomponents={}\naudio_codecs={}\nvideo_codecs={}\nmuxer_formats={}\nhwaccel={}\n",
             self.platform,
             sorted_debug(&self.components),
             sorted_debug(&self.audio_codecs),

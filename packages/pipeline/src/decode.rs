@@ -84,11 +84,9 @@ impl<'i> Decoder<'i> {
             let stream = input
                 .stream(index)
                 .ok_or(FFmpegError::StreamNotFound(index))?;
-            let codec = Context::from_parameters(stream.parameters())?;
-            (
-                StreamDecoder::Video(codec.decoder().video()?),
-                stream.time_base(),
-            )
+            let mut decoder = Context::from_parameters(stream.parameters())?.decoder();
+            decoder.set_packet_time_base(stream.time_base());
+            (StreamDecoder::Video(decoder.video()?), stream.time_base())
         };
         Ok(Self::new(input, index, process, decoder, time_base))
     }
@@ -102,11 +100,9 @@ impl<'i> Decoder<'i> {
             let stream = input
                 .stream(index)
                 .ok_or(FFmpegError::StreamNotFound(index))?;
-            let codec = Context::from_parameters(stream.parameters())?;
-            (
-                StreamDecoder::Audio(codec.decoder().audio()?),
-                stream.time_base(),
-            )
+            let mut decoder = Context::from_parameters(stream.parameters())?.decoder();
+            decoder.set_packet_time_base(stream.time_base());
+            (StreamDecoder::Audio(decoder.audio()?), stream.time_base())
         };
         Ok(Self::new(input, index, process, decoder, time_base))
     }
@@ -327,7 +323,7 @@ mod tests {
         initialize(log::Level::Error).unwrap();
         let mut input = input_buffer_with_format(crate::tests::encoded_ivf(4), "ivf").unwrap();
         let expected_time_base = input.as_ref().stream(0).unwrap().time_base();
-        let mut decoder = Decoder::new_with_video(input.as_mut(), 0, FrameProcess::Decode).unwrap();
+        let mut decoder = input.video_decoder(0, FrameProcess::Decode).unwrap();
         assert_eq!(decoder.time_base(), expected_time_base);
 
         let mut frames = 0;
@@ -374,12 +370,13 @@ mod tests {
         initialize(log::Level::Error).unwrap();
         let mut input = input_buffer_with_format(crate::tests::encoded_ivf(2), "ivf").unwrap();
         assert!(matches!(
-            Decoder::new_with_video(input.as_mut(), 2, FrameProcess::Decode),
+            input.video_decoder(2, FrameProcess::Decode),
             Err(FFmpegError::StreamNotFound(2))
         ));
 
         let mut input = input_buffer_with_format(crate::tests::encoded_ivf(2), "ivf").unwrap();
-        let packets = Decoder::new_with_video(input.as_mut(), 0, FrameProcess::Passthrough)
+        let packets = input
+            .video_decoder(0, FrameProcess::Passthrough)
             .unwrap()
             .map(|packet| match packet.unwrap() {
                 Frame::Packet(packet) => packet.size(),
@@ -394,7 +391,8 @@ mod tests {
     fn decoded_planes_expose_stride_and_truncated_input_is_an_error() {
         initialize(log::Level::Error).unwrap();
         let mut input = input_buffer_with_format(crate::tests::encoded_ivf(1), "ivf").unwrap();
-        let frame = Decoder::new_with_video(input.as_mut(), 0, FrameProcess::Decode)
+        let frame = input
+            .video_decoder(0, FrameProcess::Decode)
             .unwrap()
             .next()
             .unwrap()
@@ -408,7 +406,8 @@ mod tests {
         let mut bytes = crate::tests::encoded_ivf(4);
         bytes.truncate(bytes.len() - 8);
         let mut input = input_buffer_with_format(bytes, "ivf").unwrap();
-        let result = Decoder::new_with_video(input.as_mut(), 0, FrameProcess::Decode)
+        let result = input
+            .video_decoder(0, FrameProcess::Decode)
             .unwrap()
             .collect::<FFmpegResult<Vec<_>>>();
         assert!(matches!(result, Err(FFmpegError::Decoder { .. })));

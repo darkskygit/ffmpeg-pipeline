@@ -1,8 +1,5 @@
 use super::*;
-use ffmpeg_next::{
-    codec::context::Context, decoder::Video, media::Type as MediaType,
-    threading::Config as ThreadConfig, util::frame::video::Video as VideoFrame, Stream,
-};
+use ffmpeg_next::{media::Type as MediaType, sys, Packet, Stream};
 
 fn adjust_precision_of_ratio(numerator: f64, denominator: f64) -> f64 {
     let ratio = numerator / denominator;
@@ -46,15 +43,13 @@ pub fn parse_stream_info(stream: &Stream) -> FFmpegResult<VideoInfo> {
         .to_string(),
     );
 
-    let mut codec = Context::from_parameters(stream.parameters())?;
-    codec.set_threading(ThreadConfig::count(1));
-    if codec.medium() == MediaType::Video {
-        let video = codec.decoder().video()?;
+    if parameters.medium() == MediaType::Video {
+        let codec = unsafe { &*parameters.as_ptr() };
         info.size = info
             .size
-            .width(video.width() as isize)
-            .height(video.height() as isize);
-        info.pixel = video.format();
+            .width(codec.width as isize)
+            .height(codec.height as isize);
+        info.pixel = pixel_from_codecpar(codec.format);
     }
 
     for (key, val) in stream.metadata().iter().filter(|(k, _)| *k != "language") {
@@ -62,6 +57,22 @@ pub fn parse_stream_info(stream: &Stream) -> FFmpegResult<VideoInfo> {
     }
 
     Ok(info)
+}
+
+fn pixel_from_codecpar(format: i32) -> VideoPixel {
+    // AVCodecParameters.format is an int and may be unknown. Only convert a
+    // pixel format returned by FFmpeg itself to the Rust enum.
+    unsafe {
+        let mut descriptor = sys::av_pix_fmt_desc_next(std::ptr::null());
+        while !descriptor.is_null() {
+            let pixel = sys::av_pix_fmt_desc_get_id(descriptor);
+            if pixel as i32 == format {
+                return pixel.into();
+            }
+            descriptor = sys::av_pix_fmt_desc_next(descriptor);
+        }
+    }
+    VideoPixel::None
 }
 
 pub fn parse_video_group(path: &Path, frame_calc: FrameCalculation) -> FFmpegResult<VideoGroups> {
@@ -96,45 +107,28 @@ pub fn parse_video_stream_frame_count(
     if matches!(frame_calc, FrameCalculation::Skip) {
         return Ok(None);
     }
-    let mut frame_count = 0;
-    let mut calc_frames = |decoder: &mut Video| match frame_calc {
-        FrameCalculation::Skip => unreachable!(),
-        FrameCalculation::Fast => {
-            frame_count += 1;
-        }
-        FrameCalculation::Full => {
-            let mut decoded = VideoFrame::empty();
-            while decoder.receive_frame(&mut decoded).is_ok() {
-                frame_count += 1;
-            }
-        }
-    };
-
-    let mut handler = input_file(path)?;
-    if let Some(stream) = handler.stream(stream_index as usize) {
-        let codec = Context::from_parameters(stream.parameters())?;
-        let mut video = codec.decoder().video()?;
-
-        for (stream, packet) in handler.packets() {
-            if stream.index() != stream_index as usize {
-                continue;
-            }
-
-            if matches!(frame_calc, FrameCalculation::Full) {
-                video.send_packet(&packet)?;
-            }
-
-            calc_frames(&mut video);
-        }
-        if matches!(frame_calc, FrameCalculation::Full) {
-            video.send_eof()?;
-            calc_frames(&mut video);
-        }
-
-        Ok(Some(frame_count))
-    } else {
-        Ok(None)
+    let mut input = input_file(path)?;
+    let index = stream_index as usize;
+    if input.stream(index).is_none() {
+        return Ok(None);
     }
+    let mut frames = 0;
+    if matches!(frame_calc, FrameCalculation::Full) {
+        for frame in Decoder::new_with_video(&mut input, index, FrameProcess::Decode)? {
+            frame?;
+            frames += 1;
+        }
+    } else {
+        loop {
+            let mut packet = Packet::empty();
+            match packet.read(&mut input) {
+                Ok(()) => frames += u64::from(packet.stream() == index),
+                Err(ffmpeg_next::Error::Eof) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(Some(frames))
 }
 
 #[cfg(test)]
@@ -148,11 +142,33 @@ mod tests {
     }
 
     #[test]
+    fn video_metadata_uses_codec_parameters_without_opening_a_decoder() {
+        let input = input_buffer_with_format(crate::tests::encoded_ivf(1), "ivf").unwrap();
+        let stream = input.as_ref().stream(0).unwrap();
+        unsafe {
+            let mut params = stream.parameters();
+            let params = &mut *params.as_mut_ptr();
+            params.codec_type = sys::AVMediaType::AVMEDIA_TYPE_VIDEO;
+            params.codec_id = sys::AVCodecID::AV_CODEC_ID_NONE;
+            params.format = -1;
+            params.width = 64;
+            params.height = 48;
+        }
+        let info = parse_stream_info(&stream).unwrap();
+        assert_eq!((info.size.width, info.size.height), (64, 48));
+        assert_eq!(info.pixel, VideoPixel::None);
+    }
+
+    #[test]
     fn test_frame_counting() {
         initialize(log::Level::Error).unwrap();
         let path =
             std::env::temp_dir().join(format!("ffmpeg-pipeline-parse-{}.ivf", std::process::id()));
         std::fs::write(&path, crate::tests::encoded_ivf(3)).unwrap();
+        assert_eq!(
+            parse_video_stream_frame_count(&path, 0, FrameCalculation::Fast).unwrap(),
+            Some(3)
+        );
         let groups = parse_video_group(&path, FrameCalculation::Full).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(groups.len(), 1);

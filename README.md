@@ -33,7 +33,25 @@ The crate links FFmpeg statically. Provide a compatible FFmpeg 7.1 installation 
 ffmpeg-pipeline = { version = "0.2", features = ["build-from-source"] }
 ```
 
-The available codecs and formats are determined by the linked FFmpeg build. Platform system libraries and frameworks may still be required; third-party FFmpeg dependencies must be linked statically.
+This workspace supports static SDKs for x86-64 Windows (MSVC with `-C target-feature=+crt-static`), Intel macOS and Apple Silicon macOS. The current source recipe includes software H.264, H.265, AV1, AAC and Opus encoders. The older `sdk-v7.1.5` packages have a smaller codec set.
+
+The workspace first checks `FFMPEG_DIR` when set. Otherwise, set `FFMPEG_SDK_LOCK` to an absolute path to a TOML lock table in the consuming repository. Each target points to one archive and its full SHA-256. For example, to pin the legacy Apple Silicon SDK:
+
+```toml
+cache_dir = "cache/ffmpeg-sdk" # optional; relative paths resolve from the main git worktree
+
+[targets.aarch64-apple-darwin]
+tag = "sdk-v7.1.5"
+url = "https://github.com/darkskygit/ffmpeg-pipeline/releases/download/sdk-v7.1.5/ffmpeg-sdk-aarch64-apple-darwin.tar.gz"
+sha256 = "449c26ed665b1d24464ed64ba4f4de518283770b94f0b5a468549be0af9450b8"
+recipe = "legacy-7.1.5"
+```
+
+Prebuilt SDKs default to Cargo's `OUT_DIR`. Set `FFMPEG_SDK_CACHE_DIR` (or top-level `cache_dir` in `FFMPEG_SDK_LOCK`) to persist and share the cache across clean builds and linked git worktrees. Builds without a lock use `FFMPEG_SDK_TAG` or the default release. An SDK download or verification error fails the build. The `build-from-source` feature explicitly requests a source build when neither SDK override is present.
+
+Borrow a buffered input through `audio_decoder` or `video_decoder` and a buffered output through `encoder` or `encoder_preferred`. For file contexts, use the constructors on `Decoder` and `Encoder`.
+
+Create video parameters with `EncodeParams::video` before opening the encoder. For a second track, call `Encoder::add_preferred_stream` before writing the header. For in-memory MP4 with `+faststart`, use `output_buffer` and pass `("movflags", "+faststart")` to `write_header_with_options`. Call `Encoder::finish()` before taking the output writer to flush the codecs and write the trailer.
 
 ## Example
 

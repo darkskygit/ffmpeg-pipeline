@@ -1,19 +1,34 @@
 use super::*;
 use ffmpeg_next::{format::context, sys, Error};
 use std::{
-    ffi::c_void,
     ffi::CString,
     io::SeekFrom,
     ptr::{null, null_mut},
 };
 
 pub struct BufferedInput {
-    _ctx: Box<AVInputContextData>,
     input: Input,
-    io_ctx: Box<*mut sys::AVIOContext>,
+    _io: Avio,
+    _ctx: Opaque<AVInputContextData>,
 }
 
 impl BufferedInput {
+    pub fn audio_decoder(
+        &mut self,
+        index: usize,
+        process: FrameProcess,
+    ) -> FFmpegResult<Decoder<'_>> {
+        Decoder::new_with_audio(&mut self.input, index, process)
+    }
+
+    pub fn video_decoder(
+        &mut self,
+        index: usize,
+        process: FrameProcess,
+    ) -> FFmpegResult<Decoder<'_>> {
+        Decoder::new_with_video(&mut self.input, index, process)
+    }
+
     pub fn from_reader(reader: impl Readable + 'static) -> FFmpegResult<Self> {
         Self::from_reader_with_format(reader, None)
     }
@@ -34,68 +49,65 @@ impl BufferedInput {
         let length = reader.seek(SeekFrom::End(0))?;
         reader.seek(SeekFrom::Start(position))?;
         let cursor = Box::new(reader) as Box<dyn Readable>;
-        let ctx = Box::new(AVInputContextData { cursor, length });
-        let (io_ctx, input) = Self::input_buffer(ctx.as_ref(), format, input_options)?;
-        Ok(Self {
-            _ctx: ctx,
-            input,
-            io_ctx,
-        })
-    }
-
-    fn input_buffer(
-        ctx: &AVInputContextData,
-        format: Option<&str>,
-        input_options: &[(&str, &str)],
-    ) -> FFmpegResult<(Box<*mut sys::AVIOContext>, Input)> {
+        let format_name = format
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| Error::InvalidData)?;
         let mut options = Dictionary::new();
         options.set("max_streams", "8192");
         for (key, value) in input_options {
             options.set(key, value);
         }
 
+        let ctx = Opaque::new(AVInputContextData {
+            cursor,
+            length,
+            error: 0,
+        });
         unsafe {
-            let avio_ctx = get_avio_context(false, ctx as *const _ as *mut _);
-            let mut ps = sys::avformat_alloc_context();
-            (*ps).pb = avio_ctx;
-
-            let format_name = format
-                .map(CString::new)
-                .transpose()
-                .map_err(|_| Error::InvalidData)?;
             let input_format = format_name
                 .as_ref()
                 .map(|name| sys::av_find_input_format(name.as_ptr()))
                 .unwrap_or(null());
             if format.is_some() && input_format.is_null() {
-                sys::avformat_free_context(ps);
-                return Err(Error::InvalidData.into());
+                return Err(Error::DemuxerNotFound.into());
             }
+            let io = Avio::new(false, ctx.as_ptr().cast())?;
+            let mut ps = sys::avformat_alloc_context();
+            if ps.is_null() {
+                return Err(Error::Other {
+                    errno: ffmpeg_next::error::ENOMEM,
+                }
+                .into());
+            }
+            (*ps).pb = io.as_ptr();
+            (*ps).flags |= sys::AVFMT_FLAG_CUSTOM_IO;
             let mut opts = options.disown();
-            let res = sys::avformat_open_input(&mut ps, null(), input_format, &mut opts);
-
-            Dictionary::own(opts);
-
-            match res {
-                0 => match sys::avformat_find_stream_info(ps, null_mut()) {
-                    r if r >= 0 => Ok((Box::new(avio_ctx), context::Input::wrap(ps))),
-                    e => {
-                        sys::avformat_close_input(&mut ps);
-                        Err(Error::from(e))
-                    }
-                },
-
-                e => Err(Error::from(e)),
+            let result = sys::avformat_open_input(&mut ps, null(), input_format, &mut opts);
+            drop(Dictionary::own(opts));
+            if result < 0 {
+                return Err(Error::from(result).into());
             }
+
+            let mut input = Self {
+                input: context::Input::wrap(ps),
+                _io: io,
+                _ctx: ctx,
+            };
+            let result = sys::avformat_find_stream_info(input.input.as_mut_ptr(), null_mut());
+            if result < 0 {
+                return Err(Error::from(result).into());
+            }
+            Ok(input)
         }
-        .map_err(|e| e.into())
     }
 }
 
 impl Drop for BufferedInput {
     fn drop(&mut self) {
         unsafe {
-            sys::av_free((*self.io_ctx) as *mut c_void);
+            // Stream parameters can retain ffmpeg-next's format context past this drop.
+            (*self.input.as_mut_ptr()).pb = null_mut();
         }
     }
 }
@@ -106,41 +118,40 @@ impl AsRef<Input> for BufferedInput {
     }
 }
 
-impl AsMut<Input> for BufferedInput {
-    fn as_mut(&mut self) -> &mut Input {
-        &mut self.input
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_buffered_input() {
-        let mut input = BufferedInput::from_reader_with_format(
-            Cursor::new(crate::tests::encoded_ivf(2)),
-            Some("ivf"),
-        )
-        .unwrap();
-        let frames = Decoder::new_with_video(input.as_mut(), 0, FrameProcess::Decode).unwrap();
+    fn buffered_input_can_read_then_drop() {
+        let pcm = [0_i16, 300, -500, 10000];
+        let mut wave = Vec::new();
+        wave.extend(b"RIFF");
+        wave.extend(44_u32.to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16_u32.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes());
+        wave.extend(48_000_u32.to_le_bytes());
+        wave.extend(96_000_u32.to_le_bytes());
+        wave.extend(2_u16.to_le_bytes());
+        wave.extend(16_u16.to_le_bytes());
+        wave.extend(b"data");
+        wave.extend(8_u32.to_le_bytes());
+        wave.extend(pcm.into_iter().flat_map(i16::to_le_bytes));
 
-        for (idx, frame) in frames.enumerate() {
-            let frame = frame.unwrap();
-            match frame {
-                Frame::Frame(StreamFrame::Audio(audio)) => {
-                    println!("frame: {:?}", audio.format());
-                }
-                Frame::Frame(StreamFrame::Video(video)) => {
-                    println!("frame: {:?}", video.format());
-                }
-                Frame::Frame(StreamFrame::Eof) => {
-                    println!("eof");
-                }
-                Frame::Packet(_) => {
-                    println!("packet: {}", idx);
-                }
-            }
+        let mut input = BufferedInput::from_reader(Cursor::new(wave)).unwrap();
+        let decoder = input.audio_decoder(0, FrameProcess::Decode).unwrap();
+        let mut decoded = Vec::new();
+        for frame in decoder {
+            let Frame::Frame(StreamFrame::Audio(frame)) = frame.unwrap() else {
+                panic!("expected PCM")
+            };
+            decoded.extend_from_slice(frame.plane::<i16>(0));
         }
+        assert_eq!(decoded, pcm);
+        let parameters = input.as_ref().stream(0).unwrap().parameters();
+        drop(input);
+        assert_eq!(parameters.id(), CodecId::PCM_S16LE);
     }
 }

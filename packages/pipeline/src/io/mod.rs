@@ -7,10 +7,10 @@ use ffmpeg_next::{
     format::{input_with_dictionary, output_with},
     media, Dictionary,
 };
-use input::BufferedInput;
-use output::BufferedOutput;
+pub use input::BufferedInput;
+pub use output::BufferedOutput;
 use std::{io::Cursor, path::Path};
-use utils::{get_avio_context, AVInputContextData, AVOutputContextData, Readable, Writable};
+use utils::{AVInputContextData, AVOutputContextData, Avio, Opaque, Readable, Writable};
 
 #[inline(always)]
 pub fn input_buffer(data: Vec<u8>) -> FFmpegResult<BufferedInput> {
@@ -37,7 +37,7 @@ pub fn input_reader<R: Readable + 'static>(reader: R) -> FFmpegResult<BufferedIn
 
 #[inline(always)]
 pub fn output_buffer(format: &str) -> FFmpegResult<BufferedOutput> {
-    output_writer(Cursor::new(vec![]), format)
+    BufferedOutput::from_read_writer(Cursor::new(Vec::new()), format)
 }
 
 pub fn output_writer<W: Writable + 'static>(

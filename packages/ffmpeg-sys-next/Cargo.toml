@@ -27,9 +27,8 @@ vcpkg = "0.2"
 
 [features]
 default = [
+    "static",
     "avcodec",
-    "avdevice",
-    "avfilter",
     "avformat",
     "swresample",
     "swscale",

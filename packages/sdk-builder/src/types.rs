@@ -7,6 +7,8 @@ pub enum Component {
     AOM,
     /// zlib 压缩库
     ZLib,
+    X264,
+    X265,
 }
 
 /// 音频编解码器
@@ -24,6 +26,8 @@ pub enum AudioCodec {
     Vorbis,
     /// PCM 音频编解码器
     PCM,
+    MP2,
+    WMA,
 }
 
 /// 视频编解码器
@@ -39,6 +43,9 @@ pub enum VideoCodec {
     AV1,
     /// VP9 视频编解码器
     VP9,
+    MPEG2,
+    WMV,
+    VC1,
 }
 
 /// 封装格式
@@ -56,4 +63,8 @@ pub enum MuxerFormat {
     MOV,
     /// WAV 容器格式（.wav）
     WAV,
+    IVF,
+    ASF,
+    MPEGPS,
+    MPEGTS,
 }

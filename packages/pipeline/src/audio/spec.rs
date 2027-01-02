@@ -58,6 +58,7 @@ impl TryFrom<&AudioSpec> for AudioSpec {
 impl TryFrom<&Decoder<'_>> for AudioSpec {
     type Error = FFmpegError;
     fn try_from(decoder: &Decoder<'_>) -> Result<Self, Self::Error> {
+        let decoder_time_base = decoder.time_base();
         match decoder.get_decoder() {
             StreamDecoder::Audio(decoder) => Ok(Self::new(
                 decoder_channel_layout(decoder),
@@ -66,7 +67,7 @@ impl TryFrom<&Decoder<'_>> for AudioSpec {
             )
             .with_codec(decoder.codec())
             .with_frame_size(decoder.frame_size())
-            .with_time_base(decoder.time_base())),
+            .with_time_base(decoder_time_base)),
             _ => Err(FFmpegError::InvalidStreamType("Video".into())),
         }
     }

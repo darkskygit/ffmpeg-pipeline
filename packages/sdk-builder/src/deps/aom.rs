@@ -80,7 +80,7 @@ impl<'a> AomBuilder<'a> {
                         "OFF"
                     }
                 ),
-                "-DCONFIG_AV1_ENCODER=0".to_string(),
+                "-DCONFIG_AV1_ENCODER=1".to_string(),
             ],
             self.job_count,
             "AOM",
@@ -110,7 +110,7 @@ impl<'a> AomBuilder<'a> {
                 "-DENABLE_TESTDATA=OFF".to_string(),
                 "-DENABLE_TOOLS=OFF".to_string(),
                 "-DENABLE_NASM=on".to_string(),
-                "-DCONFIG_AV1_ENCODER=0".to_string(),
+                "-DCONFIG_AV1_ENCODER=1".to_string(),
                 "-DCMAKE_C_FLAGS_RELEASE=/MT /GL".to_string(),
                 "-DCMAKE_CXX_FLAGS_RELEASE=/MT /GL".to_string(),
                 "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>".to_string(),

@@ -17,12 +17,12 @@ pub fn transcode_audio_buffer(
             .find(|stream| stream.parameters().medium() == MediaType::Audio)
             .map(|stream| stream.index())
             .ok_or(FFmpegError::StreamNotFound(0))?;
-        let decoder = Decoder::new_with_audio(input.as_mut(), stream_index, FrameProcess::Decode)?;
+        let decoder = input.audio_decoder(stream_index, FrameProcess::Decode)?;
         let params = EncodeParams::from(&decoder)
             .with_bitrate(bitrate)
             .with_compression((codec_id == CodecId::OPUS).then_some(10))
             .with_vbr(true);
-        let mut encoder = Encoder::new(output.as_mut(), codec_id, params)?;
+        let mut encoder = output.encoder(codec_id, params)?;
         encoder.set_metadata("encoder", env!("CARGO_PKG_NAME"))?;
         encoder.write_header()?;
 
@@ -40,8 +40,7 @@ pub fn transcode_audio_buffer(
         }
         buffer.flush()?;
         buffer.recv_frames(&mut encode)?;
-        encoder.send_frame(&StreamFrame::Eof)?;
-        encoder.encode_frame()?;
+        encoder.finish()?;
     }
     Ok(output.into_inner::<Cursor<Vec<u8>>>()?.into_inner())
 }

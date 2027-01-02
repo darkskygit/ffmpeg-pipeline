@@ -205,24 +205,34 @@ pub fn clone_repository(
         refs::transaction::PreviousValue,
     };
 
-    let url = gix::url::parse(gix::bstr::BStr::new(url.as_bytes())).unwrap();
-
-    let (mut repo, _) = prepare_clone(url, destination)
-        .unwrap()
+    let git_error = |error: &dyn std::fmt::Display| io::Error::other(error.to_string());
+    let url =
+        gix::url::parse(gix::bstr::BStr::new(url.as_bytes())).map_err(|error| git_error(&error))?;
+    let stage = tempfile::tempdir_in(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let checkout = stage.path().join("checkout");
+    let mut clone = prepare_clone(url, &checkout)
+        .map_err(|error| git_error(&error))?
         .with_ref_name(branch)
-        .unwrap()
+        .map_err(|error| git_error(&error))?;
+    if commit_id.is_none() {
+        clone = clone.with_shallow(gix::remote::fetch::Shallow::DepthAtRemote(
+            1.try_into().unwrap(),
+        ));
+    }
+    let (mut repo, _) = clone
         .fetch_then_checkout(Discard, &IS_INTERRUPTED)
-        .unwrap();
-
+        .map_err(|error| git_error(&error))?;
     if let Some(id) = commit_id {
-        let oid = ObjectId::from_hex(id.as_bytes()).unwrap();
-
+        let oid = ObjectId::from_hex(id.as_bytes()).map_err(|error| git_error(&error))?;
         repo.repo()
             .reference("HEAD", oid, PreviousValue::Any, "checkout specific commit")
-            .unwrap();
-    };
-
-    repo.main_worktree(Discard, &IS_INTERRUPTED).unwrap();
+            .map_err(|error| git_error(&error))?;
+    }
+    repo.main_worktree(Discard, &IS_INTERRUPTED)
+        .map_err(|error| git_error(&error))?;
+    drop(repo);
+    drop(clone);
+    fs::rename(checkout, destination)?;
 
     if verbose {
         println!(
@@ -246,7 +256,10 @@ pub fn download_file(url: &str, destination: &Path, verbose: bool) -> Result<()>
         verbose,
     );
 
-    let client = reqwest::blocking::Client::new();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(io::Error::other)?;
     let mut response = client
         .get(url)
         .send()
@@ -389,4 +402,50 @@ mod tests {
     fn lets_cmake_choose_when_generator_is_unset() {
         assert!(cmake_generator_args(None).is_empty());
     }
+}
+
+#[cfg(all(feature = "build-from-source", not(target_os = "windows")))]
+pub fn make_install(source: &Path, jobs: usize, component: &str) -> Result<()> {
+    let output = Command::new("make")
+        .current_dir(source)
+        .args(["-j", &jobs.to_string()])
+        .output();
+    handle_command_output(output, &format!("build {component}"))?;
+    let output = Command::new("make")
+        .current_dir(source)
+        .arg("install")
+        .output();
+    handle_command_output(output, &format!("install {component}"))
+}
+
+#[cfg(all(feature = "build-from-source", target_os = "windows"))]
+pub fn msys_path(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.as_bytes().get(1) == Some(&b':') {
+        format!("/{}/{}", &path[..1], path[2..].trim_start_matches('/'))
+    } else {
+        path
+    }
+}
+
+#[cfg(all(feature = "build-from-source", target_os = "windows"))]
+pub fn run_msys_script(directory: &Path, sdk: &Path, script: &str, component: &str) -> Result<()> {
+    mkdir(directory)?;
+    fs::write(
+        directory.join("build.sh"),
+        format!("#!/bin/bash\nset -e\n{script}"),
+    )?;
+    let msys = env::var("MSYS2_LOCATION").unwrap_or_else(|_| r"C:\msys64".into());
+    let launcher = Path::new(&msys).join("msys2_shell.cmd");
+    fs::write(directory.join("run.bat"), format!(
+        "@echo off\r\nset MSYS2_PATH_TYPE=inherit\r\nset \"INCLUDE={};%INCLUDE%\"\r\nset \"LIB={};%LIB%\"\r\ncall \"{}\" -defterm -here -no-start -mingw64 -c \"bash ./build.sh\"\r\n",
+        sdk.join("include").display(),
+        sdk.join("lib").display(),
+        launcher.display(),
+    ))?;
+    let output = Command::new("cmd")
+        .current_dir(directory)
+        .args(["/C", "run.bat"])
+        .output();
+    handle_command_output(output, &format!("build {component}"))
 }

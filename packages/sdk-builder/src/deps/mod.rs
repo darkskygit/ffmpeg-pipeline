@@ -1,6 +1,7 @@
 mod aom;
 mod ffmpeg;
 mod opus;
+mod x26x;
 #[cfg(target_os = "windows")]
 mod zlib;
 
@@ -51,7 +52,7 @@ impl FFmpegCompiler {
         // 构建 Opus
         self.build_opus_if_needed()?;
 
-        // 构建 FFmpeg
+        self.build_x26x_if_needed()?;
         self.build_ffmpeg()
     }
 
@@ -81,7 +82,7 @@ impl FFmpegCompiler {
         // 构建 Opus
         self.build_opus_if_needed()?;
 
-        // 构建 FFmpeg
+        self.build_x26x_if_needed()?;
         self.build_ffmpeg()
     }
 
@@ -110,7 +111,7 @@ impl FFmpegCompiler {
         // 构建 Opus
         self.build_opus_if_needed()?;
 
-        // 构建 FFmpeg
+        self.build_x26x_if_needed()?;
         self.build_ffmpeg()
     }
 
@@ -153,6 +154,17 @@ impl FFmpegCompiler {
 
             let opus_builder = OpusBuilder::new(source_dir, &ffmpeg_dir, job_count, verbose);
             opus_builder.build()?;
+        }
+        Ok(())
+    }
+
+    fn build_x26x_if_needed(&self) -> Result<()> {
+        let output = self.get_ffmpeg_dir();
+        if self.components.contains(&crate::Component::X264) {
+            x26x::build_x264(&self.source_dir, &output, self.job_count, self.verbose)?;
+        }
+        if self.components.contains(&crate::Component::X265) {
+            x26x::build_x265(&self.source_dir, &output, self.job_count, self.verbose)?;
         }
         Ok(())
     }

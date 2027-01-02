@@ -954,7 +954,9 @@ fn link_to_libraries(statik: bool) {
             println!("cargo:rustc-link-lib={}={}", ffmpeg_ty, lib.name);
         }
     }
-    println!("cargo:rustc-link-arg=-Wl,--no-as-needed");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg=-Wl,--no-as-needed");
+    }
     if env::var("CARGO_FEATURE_BUILD_ZLIB").is_ok() && cfg!(target_os = "linux") {
         println!("cargo:rustc-link-lib=z");
     }
@@ -969,19 +971,31 @@ fn link_sdk_dependencies(library_dir: &Path, statik: bool) {
     } else {
         "dylib"
     };
-    for library in ["aom", "opus", "z"] {
+    for library in ["x264", "x265", "aom", "opus"] {
         if library_exists(library_dir, library) {
             println!("cargo:rustc-link-lib={kind}={library}");
         }
     }
 
+    let has_x265 = library_exists(library_dir, "x265");
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
+            if has_x265 {
+                println!("cargo:rustc-link-lib=c++");
+            }
             for library in ["z", "bz2", "iconv"] {
                 println!("cargo:rustc-link-lib={library}");
             }
         }
         Ok("windows") => {
+            if library_exists(library_dir, "z") {
+                println!("cargo:rustc-link-lib={kind}=z");
+            } else if library_exists(library_dir, "zlib") {
+                println!("cargo:rustc-link-lib={kind}=zlib");
+            }
+            if has_x265 {
+                println!("cargo:rustc-link-lib=static:-bundle=libcpmt");
+            }
             for library in ["bcrypt", "ole32", "secur32", "user32", "ws2_32"] {
                 println!("cargo:rustc-link-lib={library}");
             }
@@ -1018,10 +1032,7 @@ fn require_static_msvc_crt(statik: bool) {
 }
 
 fn configured_ffmpeg_dir(statik: bool) -> Option<Vec<PathBuf>> {
-    let ffmpeg_dir = env::var("FFMPEG_DIR")
-        .or_else(|_| env::var("DEP_FFSTATIC_LIBRARY"))
-        .ok()
-        .map(PathBuf::from)?;
+    let ffmpeg_dir = env::var("DEP_FFSTATIC_LIBRARY").ok().map(PathBuf::from)?;
     let library_dir = if ffmpeg_dir.join("lib/amd64").exists()
         && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
     {
@@ -1190,7 +1201,6 @@ fn main() {
             "Foundation",
             "OpenCL",
             "OpenGL",
-            "QTKit",
             "QuartzCore",
             "Security",
             "VideoDecodeAcceleration",

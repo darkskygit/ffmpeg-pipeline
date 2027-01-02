@@ -37,6 +37,10 @@ pub enum EncodeParams {
         opus: Option<OpusEncodeOptions>,
     },
     Video {
+        width: u32,
+        height: u32,
+        format: VideoPixel,
+        options: ffmpeg_next::Dictionary<'static>,
         time_base: Rational,
         global_header: bool,
     },
@@ -54,6 +58,31 @@ impl EncodeParams {
             vbr: false,
             opus: None,
         }
+    }
+
+    /// Create a video encoder configuration; timestamps are in units of `time_base`.
+    pub fn video(width: u32, height: u32, format: VideoPixel, time_base: Rational) -> Self {
+        Self::Video {
+            width,
+            height,
+            format,
+            options: ffmpeg_next::Dictionary::new(),
+            time_base,
+            global_header: false,
+        }
+    }
+
+    pub fn with_video_options(mut self, options: &[(&str, &str)]) -> Self {
+        if let Self::Video {
+            options: dictionary,
+            ..
+        } = &mut self
+        {
+            for (key, value) in options {
+                dictionary.set(key, value);
+            }
+        }
+        self
     }
 
     pub fn time_base(&self) -> Rational {
@@ -180,21 +209,31 @@ impl Default for EncodeParams {
 
 impl From<&Decoder<'_>> for EncodeParams {
     fn from(decoder: &Decoder<'_>) -> Self {
+        let stream_time_base = decoder.time_base();
         match decoder.get_decoder() {
-            StreamDecoder::Audio(decoder) => Self::Audio {
-                bitrate: decoder.bit_rate(),
-                rate: decoder.rate() as i32,
-                channel_layout: decoder_channel_layout(decoder),
-                compression: None,
-                time_base: decoder.time_base(),
-                global_header: false,
-                vbr: false,
-                opus: None,
-            },
-            StreamDecoder::Video(decoder) => Self::Video {
-                time_base: decoder.time_base(),
-                global_header: false,
-            },
+            StreamDecoder::Audio(decoder) => {
+                let rate = decoder.rate() as i32;
+                Self::Audio {
+                    bitrate: decoder.bit_rate(),
+                    rate,
+                    channel_layout: decoder_channel_layout(decoder),
+                    compression: None,
+                    time_base: if rate > 0 {
+                        Rational::new(1, rate)
+                    } else {
+                        stream_time_base
+                    },
+                    global_header: false,
+                    vbr: false,
+                    opus: None,
+                }
+            }
+            StreamDecoder::Video(decoder) => Self::video(
+                decoder.width(),
+                decoder.height(),
+                decoder.format(),
+                stream_time_base,
+            ),
         }
     }
 }
